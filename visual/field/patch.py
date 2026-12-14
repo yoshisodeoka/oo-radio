@@ -15,7 +15,9 @@ What changes, and nothing else:
     through the flock and a flinch, and while a buzz sounds the whole flock turns
     to one bearing, as if it could read the signal
   - the piece's own sound, HUD, mode cycle and minted birds are off
-  - a small overlay plays the stand-in or a real take and keeps the log
+  - nothing is drawn over the scene; overlay.html only handles the sound:
+    click (without dragging) to play or stop the stand-in, drop a file or
+    press L to load a take
 """
 import re, sys, pathlib
 
@@ -101,17 +103,10 @@ window.__fieldBuzz = function (on) {
   return Math.round(((Math.atan2(_field.heading.x, -_field.heading.z) * 180 / Math.PI) + 360) % 360);
 };""")
 
-# Hide the piece's own HUD; the overlay below replaces it.
+# No overlay graphics at all: the piece's HUD, its tracking canvas and the
+# tower's light canvas are hidden, and the overlay below draws nothing.
 sub("</head>", """<style>
-  #title,#hud,#bottom-hud-group,#embed-bar,#wallet-group,#perf-controls,#seed-mark,#mint-overlay{display:none!important}
-  #field-ui{position:fixed;inset:0;z-index:20;pointer-events:none;font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;color:rgba(236,230,214,.9);text-shadow:0 1px 2px rgba(0,0,0,.7)}
-  #field-ui .ctl{position:absolute;right:max(16px,3vw);top:max(14px,env(safe-area-inset-top,0px));display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;pointer-events:auto}
-  #field-ui button,#field-ui label{font:11px/1 ui-monospace,'SF Mono',Menlo,Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;color:inherit;background:rgba(10,10,10,.28);border:1px solid rgba(236,230,214,.45);padding:10px 12px;min-height:36px;display:inline-flex;align-items:center;cursor:pointer;backdrop-filter:blur(3px)}
-  #field-ui button:hover,#field-ui label:hover{border-color:rgba(236,230,214,.9)}
-  #field-ui label input{position:absolute;width:1px;height:1px;opacity:0}
-  #field-ui .log{position:absolute;left:max(16px,3vw);bottom:max(16px,env(safe-area-inset-bottom,0px));font-size:11px;line-height:1.75;letter-spacing:.06em;color:rgba(236,230,214,.62);max-width:calc(100% - 32px)}
-  #field-ui .log b{display:block;font-weight:500;font-size:13px;color:#ff9a3c;letter-spacing:.08em;margin-bottom:2px}
-  #field-ui .log .new{color:rgba(236,230,214,.95)}
+  #title,#hud,#bottom-hud-group,#embed-bar,#wallet-group,#perf-controls,#seed-mark,#mint-overlay,#scan,#warnlights,#rec-badge{display:none!important}
 </style>
 </head>""")
 
