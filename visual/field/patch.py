@@ -103,10 +103,16 @@ window.__fieldBuzz = function (on) {
   return Math.round(((Math.atan2(_field.heading.x, -_field.heading.z) * 180 / Math.PI) + 360) % 360);
 };""")
 
+# The construction guides (golden-ratio frame, polarity spiral, tower guides and
+# rulers) are 3D line groups; pin them invisible whatever the frame loop says.
+sub("const _towerRulerGroup = new THREE.Group();", """const _towerRulerGroup = new THREE.Group();
+if (FIELD) for (const g of [_mathFrameGroup, _polarityGroup, _towerGuideGroup, _towerRulerGroup])
+  Object.defineProperty(g, 'visible', { get: () => false, set: () => {} });""")
+
 # No overlay graphics at all: the piece's HUD, its tracking canvas and the
 # tower's light canvas are hidden, and the overlay below draws nothing.
 sub("</head>", """<style>
-  #title,#hud,#bottom-hud-group,#embed-bar,#wallet-group,#perf-controls,#seed-mark,#mint-overlay,#scan,#warnlights,#rec-badge{display:none!important}
+  #title,#hud,#bottom-hud-group,#embed-bar,#wallet-group,#perf-controls,#seed-mark,#mint-overlay,#scan,#warnlights,#rec-badge,#math-annotations,#math-construction,#scan-annotations,#tower-rings,#tower-structure,#drawing-boundary,#ground-wire,#flight-paths,#radio-signals,#data-stamp,#camera-readout{display:none!important}
 </style>
 </head>""")
 
