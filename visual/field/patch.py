@@ -11,9 +11,8 @@ What changes, and nothing else:
   - the clock starts just before sunset and runs in real time, so an hour-long
     show goes from low sun to dusk
   - the murmuration runs for as long as the page is open, with every bird in it
-  - the flock's random waves are replaced by the Buzzer: each onset sends a wave
-    through the flock and a flinch, and while a buzz sounds the whole flock turns
-    to one bearing, as if it could read the signal
+  - the flock's random waves are replaced by the radio: engine.js (inserted
+    whole) is what the flock does in each section of the mix
   - the piece's own sound, HUD, mode cycle and minted birds are off
   - nothing is drawn over the scene; overlay.html only handles the sound:
     click (without dragging) to play or stop the stand-in, drop a file or
@@ -61,7 +60,10 @@ sub("async function startAudio() {", "async function startAudio() {\n  if (FIELD
 # The murmuration never ends and takes every bird.
 sub("const want = (month >= 9 || month <= 2)", "const want = FIELD || (month >= 9 || month <= 2)")
 sub("    const a = Math.random() * Math.PI * 2;\n    M.base.set(Math.cos(a) * 32, 23, Math.sin(a) * 32);",
-    "    const a = Math.random() * Math.PI * 2;\n    M.base.set(Math.cos(a) * 32, 23, Math.sin(a) * 32);\n    if (FIELD) M.base.set(0, 17, 0);")
+    "    const a = Math.random() * Math.PI * 2;\n    M.base.set(Math.cos(a) * 32, 23, Math.sin(a) * 32);\n    if (FIELD) M.base.set(0, 14, 0);")
+# The camera frames the empty plot, so the flock roams less far from it.
+sub("    M.base.x + Math.sin(M.t * 0.13) * 16,\n    M.base.y + Math.sin(M.t * 0.21) * 5,\n    M.base.z + Math.cos(M.t * 0.11) * 16);",
+    "    M.base.x + Math.sin(M.t * 0.13) * (FIELD ? 7 : 16),\n    M.base.y + Math.sin(M.t * 0.21) * (FIELD ? 3 : 5),\n    M.base.z + Math.cos(M.t * 0.11) * (FIELD ? 7 : 16));")
 sub("if (!want || M.t > 540) {", "if (!want || (!FIELD && M.t > 540)) {")
 sub("if (!b.murmur && b.bd.family === 1 && !b.departing",
     "if (!b.murmur && (FIELD || b.bd.family === 1) && !b.departing")
@@ -76,32 +78,23 @@ sub("} else if (M.t > M.nextPulse) {", "} else if (!FIELD && M.t > M.nextPulse) 
 sub("    M.nextPulse = M.t + 4 + Math.random() * 7;\n  }\n}",
     """    M.nextPulse = M.t + 4 + Math.random() * 7;
   }
-  // While the buzz sounds, the flock's heading is the signal's, not its own.
-  if (FIELD && _field.gate) M.avgDir.lerp(_field.heading, 1 - Math.exp(-7 * dt)).normalize();
+  if (FIELD) _fieldFrame(M, dt);
 }
-
-// Called by the overlay on each buzz onset and release.
-window.__fieldBuzz = function (on) {
-  const M = _flight.murmur;
-  _field.gate = on;
-  if (!on || !M.active) return;
-  // A new bearing, near the last one, sometimes reversed.
-  const a = Math.atan2(_field.heading.z, _field.heading.x) + (Math.random() - 0.5) * 0.9 + (Math.random() < 0.3 ? Math.PI : 0);
-  _field.heading.set(Math.cos(a), 0, Math.sin(a));
-  // A wave runs through the flock.
-  M.pulseT = 0;
-  M.pulseSign = Math.random() < 0.5 ? -1 : 1;
-  M.pulseDir.copy(_field.heading);
-  // And every bird flinches at the same instant: up and away from the middle.
-  for (const b of birds) {
-    if (!b.murmur || b.state !== 'flying') continue;
-    _flightTmp.subVectors(b.bd.mesh.position, M.centroid).setY(0);
-    if (_flightTmp.lengthSq() > 1e-6) _flightTmp.normalize();
-    b.vel.addScaledVector(_flightTmp, 0.05).add(_flightTmp2.set(0, 0.05 + Math.random() * 0.04, 0));
-    b.air.copy(b.vel);
-  }
-  return Math.round(((Math.atan2(_field.heading.x, -_field.heading.z) * 180 / Math.PI) + 360) % 360);
-};""")
+""" + (here / 'engine.js').read_text(encoding='utf-8'))
+sub("      if (k > 0) desired.add(_flightTmp.set(-M.avgDir.z, 0.35, M.avgDir.x).multiplyScalar(k * 1.4 * M.pulseSign));\n    }\n",
+    "      if (k > 0) desired.add(_flightTmp.set(-M.avgDir.z, 0.35, M.avgDir.x).multiplyScalar(k * 1.4 * M.pulseSign));\n    }\n    if (FIELD) _fieldSteer(bird, pos, desired, t);\n")
+sub("  bd.flapPhase = (bd.flapPhase || 0) + dt * bd.flapSpd * (flying ? (bd.flapMul || 1) : 1);\n",
+    "  bd.flapPhase = (bd.flapPhase || 0) + dt * bd.flapSpd * (flying ? (bd.flapMul || 1) : 1);\n  if (FIELD && flying) _fieldWing(bd, dt);\n")
+# Grounded birds stay down until a tone or the time section lifts them.
+sub("if (!b.murmur && (FIELD || b.bd.family === 1) && !b.departing",
+    "if (!b.murmur && !b.grounded && (FIELD || b.bd.family === 1) && !b.departing")
+sub("if (bird.stateT > bird.stateDur && Math.random() < flyChance", "if (!bird.grounded && bird.stateT > bird.stateDur && Math.random() < flyChance")
+sub("if (!bird || bird.state === 'migrating' || bird.murmur) continue;", "if (!bird || bird.state === 'migrating' || bird.murmur || bird.grounded) continue;")
+# Antenna keeps flying birds 3.8 m up; a bird coming down into the grass needs to go lower.
+sub("  mesh.position.y = THREE.MathUtils.clamp(mesh.position.y, bounds.minY, bounds.maxY);\n  if ((mesh.position.y >= bounds.maxY",
+    "  mesh.position.y = THREE.MathUtils.clamp(mesh.position.y, FIELD && bird.grounded ? -50 : bounds.minY, bounds.maxY);\n  if ((mesh.position.y >= bounds.maxY")
+sub("function _updateBirdPopulation(dt, t) {", "function _updateBirdPopulation(dt, t) {\n  if (FIELD && _field.ending) return;   // after the mix the sky stays empty")
+sub("!b.mintedEntry && !b.murmur);", "!b.mintedEntry && !b.murmur && !b.grounded);")
 
 # The construction guides (golden-ratio frame, polarity spiral, tower guides and
 # rulers) are 3D line groups; pin them invisible whatever the frame loop says.

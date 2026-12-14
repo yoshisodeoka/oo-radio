@@ -1,19 +1,75 @@
-<input id="field-file" type="file" accept="audio/*,.flac" hidden>
+<input id="field-file" type="file" accept="audio/*,.flac,.csv" multiple hidden>
 <script>
-// OO RADIO FIELD sound: plays the Buzzer (a synthetic stand-in or a real take),
-// finds each buzz onset, and tells the flock. Nothing is drawn.
-//   click without dragging : play or stop the stand-in
-//   drop a file, or press L : play a take
+// OO RADIO FIELD sound: plays the mix, works out which section of it is
+// sounding, listens for that section's events and tells the flock
+// (window.__field, in engine.js). Nothing is drawn.
+//
+//   click without dragging  play or stop the stand-in Buzzer
+//   drop files, or press L  play a mix; drop its -cues.csv with it (or before it)
+//                           to time the sections exactly, otherwise the sketch's
+//                           own timeline is scaled to the file's length
+//   ?debug in the address   logs each section change and event to the console
 {
-let ac = null, an = null, bins = null, src = [], running = false;
-let gate = false, avgE = 0, lastE = 0;
+const DEBUG = new URLSearchParams(location.search).has('debug');
+const log = (...a) => { if (DEBUG) console.log('[field]', ...a); };
+const F = () => window.__field;
+
+// The sketch's timeline (sketch.py SCORE), in seconds of a 600 s sketch.
+const DEFAULT_SECTIONS = [['carrier', 0], ['markers', 90], ['voices', 210], ['polytone', 390], ['time', 495]];
+let cues = null;          // sections parsed from a cue sheet, [[name, seconds], ...]
+let sections = null;      // the plan for what is playing now
+let ac = null, an = null, bins = null, src = [], running = false, t0 = 0, dur = 0;
+
+function parseCues(text) {
+  const rows = text.trim().split(/\r?\n/).map(l => l.split(','));
+  const head = rows.shift().map(h => h.trim());
+  const iAt = head.indexOf('at'), iPart = head.indexOf('part');
+  if (iAt < 0 || iPart < 0) return null;
+  const sec = s => { const [m, x] = s.split(':').map(Number); return m * 60 + x; };
+  const first = (test, after = -1) => {
+    let best = Infinity;
+    for (const r of rows) { const t = sec(r[iAt]); if (test(r[iPart]) && t > after && t < best) best = t; }
+    return best;
+  };
+  const markers = first(p => p === 'pip' || p === 'squeak');
+  const voices = first(p => p === 'voice');
+  const poly = first(p => p.startsWith('poly'));
+  const time = first(p => p.startsWith('time'), Math.max(...[poly, voices, markers].filter(isFinite), 0));
+  // A section the cue sheet does not show (a mix with no voices, say) is left
+  // for plan() to fill in from the default timeline.
+  return { carrier: 0, markers, voices, polytone: poly, time };
+}
+// The sections for a mix of this length: from its cue sheet where it has them,
+// otherwise from the sketch's timeline scaled to the length.
+function plan(seconds) {
+  const out = DEFAULT_SECTIONS.map(([n, at]) => [n, cues && isFinite(cues[n]) ? cues[n] : at / 600 * seconds]);
+  out.sort((a, b) => a[1] - b[1]);
+  log('sections', out.map(s => s[0] + ' ' + Math.round(s[1]) + 's').join(', '), cues ? '(cue sheet)' : '(default timeline)');
+  return out;
+}
+function sectionAt(t) {
+  if (!sections) return 'carrier';
+  let name = sections[0][0];
+  for (const [n, at] of sections) if (t >= at) name = n;
+  return name;
+}
+
 function ensure() {
   if (ac) return;
   ac = new (window.AudioContext || window.webkitAudioContext)();
-  an = ac.createAnalyser(); an.fftSize = 2048; an.smoothingTimeConstant = 0.2; an.minDecibels = -95; an.maxDecibels = -25;
+  an = ac.createAnalyser(); an.fftSize = 2048; an.smoothingTimeConstant = 0.15; an.minDecibels = -95; an.maxDecibels = -25;
   bins = new Uint8Array(an.frequencyBinCount); an.connect(ac.destination);
 }
-function stop() { src.forEach(s => { try { s.stop(); } catch (e) {} }); src = []; running = false; setGate(false); }
+function stop(ended) {
+  src.forEach(s => { s.onended = null; try { s.stop(); } catch (e) {} }); src = []; running = false;
+  F()?.buzz(false);
+  if (ended) { log('end'); F()?.end(); }
+}
+function begin(seconds, plan) {
+  running = true; t0 = ac.currentTime; dur = seconds; sections = plan;
+  Object.assign(st, fresh());
+  F()?.reset();
+}
 function standIn() {
   ensure(); stop(); ac.resume();
   const now = ac.currentTime + 0.05, sr = ac.sampleRate;
@@ -30,32 +86,100 @@ function standIn() {
   for (let t = 0.8; t < 3600; t += 2.3 + Math.random() * 0.2) { bg.gain.setValueAtTime(0, now + t); bg.gain.linearRampToValueAtTime(0.22, now + t + 0.03); bg.gain.setValueAtTime(0.22, now + t + 1); bg.gain.linearRampToValueAtTime(0, now + t + 1.05); }
   buzz.connect(bl).connect(bg).connect(an);
   [noise, car, buzz].forEach(s => { s.start(now); src.push(s); });
-  running = true;
+  begin(Infinity, null);
 }
-async function take(file) {
+async function load(files, from = 0) {
+  const csv = files.find(f => /\.csv$/i.test(f.name));
+  if (csv) { cues = parseCues(await csv.text()); if (running && dur !== Infinity && cues) sections = plan(dur); }
+  const audio = files.find(f => !/\.csv$/i.test(f.name));
+  if (!audio) return;
   ensure(); stop(); await ac.resume();
   try {
-    const buf = await ac.decodeAudioData(await file.arrayBuffer());
-    const s = ac.createBufferSource(); s.buffer = buf; s.connect(an); s.start(); src.push(s);
-    s.onended = () => { if (src[0] === s) stop(); };
-    running = true;
-  } catch (e) { console.warn('[field] could not decode ' + file.name + '; try MP3 or WAV'); }
+    const buf = await ac.decodeAudioData(await audio.arrayBuffer());
+    const s = ac.createBufferSource(); s.buffer = buf; s.connect(an);
+    s.onended = () => { if (src[0] === s) stop(true); };
+    s.start(0, from); src.push(s);
+    log(audio.name, (buf.duration / 60).toFixed(1) + ' min');
+    begin(buf.duration, plan(buf.duration));
+    t0 -= from;
+  } catch (e) { console.warn('[field] could not decode ' + audio.name + '; try MP3 or WAV'); }
 }
-function setGate(on) {
-  if (gate === on) return;
-  gate = on;
-  if (window.__fieldBuzz) window.__fieldBuzz(on);
-}
+
+// ---- listening. Every 20 ms, on a timer, so a slow frame never hides an event.
+const fresh = () => ({ section: '', gate: false, avgE: 0, lastE: 0, flat: 0,
+  flux: 0, prev: null, avgCent: 1500, lastMarker: 0, vAvg: 0, lastVoice: 0,
+  tonePeak: 0, toneHold: 0, lastTone: 0, tickAvg: 0, lastTick: 0 });
+const st = fresh();
+let hz = 0;
+const band = (lo, hi) => { let e = 0; const a = Math.floor(lo / hz), b = Math.floor(hi / hz); for (let i = a; i < b; i++) e += bins[i]; return e / (b - a); };
 function tick() {
   if (!running) return;
   an.getByteFrequencyData(bins);
-  const hz = ac.sampleRate / an.fftSize, lo = Math.floor(60 / hz), hi = Math.floor(1500 / hz);
-  let e = 0; for (let i = lo; i < hi; i++) e += bins[i]; e /= (hi - lo); avgE = avgE * 0.98 + e * 0.02;
-  if (!gate && e > avgE + 18 && e - lastE > 6) setGate(true);
-  else if (gate && e < avgE + 6) setGate(false);
-  lastE = e;
+  hz = ac.sampleRate / an.fftSize;
+  const now = ac.currentTime, t = now - t0, field = F();
+  if (!field) return;
+
+  const name = sectionAt(t);
+  if (name !== st.section) { st.section = name; log(t.toFixed(1) + 's section', name); field.section(name); }
+
+  // Static: how flat (noise-like) the spectrum is between 300 Hz and 3 kHz.
+  // Static: loud but featureless between 300 Hz and 3 kHz. The bins are in
+  // decibels, so a signal shows as peaks well above the rest and static as a
+  // high, even floor.
+  { const a = Math.floor(300 / hz), b = Math.floor(3000 / hz); let s1 = 0, s2 = 0;
+    for (let i = a; i < b; i++) { s1 += bins[i]; s2 += bins[i] * bins[i]; }
+    const mean = s1 / (b - a), sd = Math.sqrt(Math.max(0, s2 / (b - a) - mean * mean));
+    const flat = mean > 60 ? Math.min(1, Math.max(0, (34 - sd) / 22)) : 0;
+    st.flat += (flat - st.flat) * 0.01;
+    if (DEBUG && (st.n = (st.n || 0) + 1) % 250 === 0) log(t.toFixed(1) + 's static ' + st.flat.toFixed(2) + ' (mean ' + mean.toFixed(0) + ', sd ' + sd.toFixed(0) + ')');
+    field.noise(st.flat); }
+
+  // The Buzzer: a rise in 60 Hz to 1.5 kHz energy over its running average.
+  const e = band(60, 1500); st.avgE = st.avgE * 0.98 + e * 0.02;
+  if (!st.gate && e > st.avgE + 18 && e - st.lastE > 6) { st.gate = true; log(t.toFixed(1) + 's buzz'); field.buzz(true); }
+  else if (st.gate && e < st.avgE + 6) { st.gate = false; field.buzz(false); }
+  st.lastE = e;
+
+  // Spectral flux (onsets) and centroid between 400 Hz and 3.5 kHz.
+  const a = Math.floor(400 / hz), b = Math.floor(3500 / hz);
+  let flux = 0, m = 0, w = 0;
+  for (let i = a; i < b; i++) { const v = bins[i]; if (st.prev) flux += Math.max(0, v - st.prev[i]); m += v * i * hz; w += v; }
+  st.prev = bins.slice(); flux /= (b - a);
+  const cent = w ? m / w : 0;
+  st.flux = st.flux * 0.95 + flux * 0.05;
+
+  if (name === 'markers' && flux > st.flux * 1.8 + 2 && now - st.lastMarker > 0.18) {
+    st.lastMarker = now;
+    const g = cent > st.avgCent ? 1 : 0;
+    st.avgCent += (cent - st.avgCent) * 0.1;
+    log(t.toFixed(1) + 's marker', g); field.marker(g);
+  }
+  if (name === 'voices') {
+    const v = band(250, 3200); st.vAvg = st.vAvg * 0.99 + v * 0.01;
+    if (v > st.vAvg + 14 && flux > st.flux * 2 + 2 && now - st.lastVoice > 0.9) { st.lastVoice = now; log(t.toFixed(1) + 's voice'); field.voice(); }
+  }
+  if (name === 'polytone') {
+    // The strongest bin; a new tone is a strong peak that has moved and held.
+    let pk = a, pv = 0; for (let i = a; i < b; i++) if (bins[i] > pv) { pv = bins[i]; pk = i; }
+    const f = pk * hz;
+    if (pv > 150 && Math.abs(f - st.tonePeak) / (st.tonePeak || 1) > 0.05) { st.tonePeak = f; st.toneHold = 0; }
+    else if (pv > 150 && ++st.toneHold === 3 && now - st.lastTone > 0.25) {
+      st.lastTone = now;
+      const pitch = Math.min(1, Math.max(0, Math.log(f / 400) / Math.log(3500 / 400)));
+      log(t.toFixed(1) + 's tone', Math.round(f) + ' Hz'); field.tone(pitch);
+    }
+  }
+  if (name === 'time') {
+    // Second ticks: a burst at 1 kHz over its neighbours. If none is heard the
+    // flock keeps its own one-second clock, as a time signal would.
+    const k = band(950, 1050) - (band(800, 900) + band(1100, 1200)) / 2;
+    st.tickAvg = st.tickAvg * 0.97 + k * 0.03;
+    const since = now - st.lastTick;
+    if ((k > st.tickAvg + 12 && since > 0.7) || since > 1.02) { st.lastTick = now; if (DEBUG && k > st.tickAvg + 12) log(t.toFixed(1) + 's tick heard'); field.tick(); }
+  }
 }
-setInterval(tick, 20);   // on a timer, so a slow frame never hides an onset
+setInterval(tick, 20);
+
 // A click that is not a camera drag plays or stops the stand-in.
 let down = null;
 addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
@@ -65,8 +189,13 @@ addEventListener('pointerup', e => {
 });
 const fileIn = document.getElementById('field-file');
 addEventListener('keydown', e => { if ((e.key === 'l' || e.key === 'L') && !e.metaKey && !e.ctrlKey) fileIn.click(); });
-fileIn.addEventListener('change', e => { const f = e.target.files[0]; if (f) take(f); e.target.value = ''; });
+fileIn.addEventListener('change', e => { load([...e.target.files]); e.target.value = ''; });
 addEventListener('dragover', e => e.preventDefault());
-addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) take(f); });
+addEventListener('drop', e => { e.preventDefault(); load([...e.dataTransfer.files]); });
+// For testing: window.__fieldLoad(url, cuesUrl, fromSeconds) plays a mix from a URL.
+window.__fieldLoad = async (url, cuesUrl, from = 0) => {
+  const get = async (u, type) => new File([await (await fetch(u)).blob()], u.split('/').pop(), { type });
+  load(cuesUrl ? [await get(cuesUrl, 'text/csv'), await get(url, 'audio/mpeg')] : [await get(url, 'audio/mpeg')], from);
+};
 }
 </script>
