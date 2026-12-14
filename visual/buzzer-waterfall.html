@@ -1,0 +1,206 @@
+<title>Buzzer waterfall</title>
+<meta name="claude:search" content="A prototype visualizer for a shortwave radio mix: a scrolling receiver waterfall that draws the band as it sounds, with each buzz of the UVB-76 marker shaking the frame and stacking up in a pulse column. Press play for a synthetic stand-in or load a real recording. It looks like a software-defined radio display in phosphor green or as ink on paper.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE occasion, a quiet art prototype
+   IDEA the waterfall display of the online receivers the mix was recorded through
+   PICTURE the live waterfall, edge to edge, with buzz marks in a pulse column
+   COLOUR fixed night ground #050807, phosphor #7dffb0, ink #e9f2ec; print mode paper #f2f0ea, ink #111
+   TYPE IBM Plex Mono for receiver readouts, IBM Plex Sans for controls
+   LAYOUT title and controls in one top strip, the waterfall fills the rest; phone stacks controls under the title */
+:root{color-scheme:dark;--bg:#050807;--ink:#e9f2ec;--dim:#7f948a;--glow:#7dffb0;--line:#1d2a24}
+:root.print{color-scheme:light;--bg:#f2f0ea;--ink:#111;--dim:#6b6a64;--glow:#111;--line:#cfccc2}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "IBM Plex Sans",system-ui,sans-serif;display:grid;grid-template-rows:auto 1fr;overflow:hidden}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding-block:14px;padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px));padding-top:max(14px,env(safe-area-inset-top,0px));border-bottom:1px solid var(--line)}
+h1{font-size:clamp(22px,3vw,32px);line-height:1.05;letter-spacing:-.02em;margin:0;font-weight:600;margin-right:auto}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button,label.file{font:500 14px "IBM Plex Sans",sans-serif;color:var(--ink);background:transparent;border:1px solid var(--dim);border-radius:3px;padding:9px 14px;min-height:40px;cursor:pointer;display:inline-flex;align-items:center}
+button:hover,label.file:hover{border-color:var(--ink)}
+button:focus-visible,label.file:focus-within{outline:2px solid var(--glow);outline-offset:2px}
+button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+label.file input{position:absolute;width:1px;height:1px;opacity:0}
+main{position:relative;overflow:hidden}
+#fall{position:absolute;inset:0;width:100%;height:100%;display:block;will-change:transform}
+.readout{position:absolute;left:max(4vw,16px);bottom:max(18px,env(safe-area-inset-bottom,0px));font:400 13px/1.6 "IBM Plex Mono",monospace;color:var(--ink);pointer-events:none;max-width:min(560px,70%)}
+.readout b{display:block;font:500 clamp(16px,2.2vw,22px)/1.2 "IBM Plex Mono",monospace;letter-spacing:-.01em;margin-bottom:4px}
+.readout .log{color:var(--dim)}
+.readout span{background:color-mix(in srgb,var(--bg) 70%,transparent)}
+.scale{position:absolute;left:0;right:56px;top:8px;display:flex;justify-content:space-between;padding-inline:8px;font:400 13px "IBM Plex Mono",monospace;color:var(--dim);pointer-events:none}
+.hint[hidden]{display:none}
+.hint{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--dim);font-size:15px;padding:24px;pointer-events:none}
+@media(max-width:600px){.readout{max-width:calc(100% - 90px)}.scale span:nth-child(even){visibility:hidden}}
+</style>
+
+<header>
+  <h1>Buzzer waterfall</h1>
+  <div class="ctl">
+    <button id="play" type="button">Play stand-in</button>
+    <label class="file">Load a take<input id="file" type="file" accept="audio/*,.flac"></label>
+    <button id="look" type="button">Print look</button>
+  </div>
+</header>
+<main id="stage">
+  <canvas id="fall"></canvas>
+  <div class="scale" id="scale"></div>
+  <div class="hint" id="hint">Press play for a synthetic Buzzer, or load one of your takes<br>(a file like 20261116T0005Z_uvb76_4625kHz_bshx.de.flac).</div>
+  <div class="readout"><b id="station"><span>UVB-76 · 4625 kHz · USB</span></b><div id="meta"><span>stand-in, not a recording</span></div><div class="log" id="log"></div></div>
+</main>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const cv = $('fall'), ctx = cv.getContext('2d');
+const MAXF = 4000, PULSE_W = 56;          // show 0-4 kHz; right-hand pulse column width
+let ac = null, an = null, bins = null, src = [], running = false, t0 = 0;
+let printLook = false, buzzCount = 0, shake = 0, flash = 0, lastE = 0, avgE = 0, gate = false;
+const SPEED = 36;                          // waterfall rows per second, in CSS pixels
+let acc = 0, lastT = 0;
+
+
+// colour maps: level 0..1 -> rgb
+const ramp = {
+  phos: [[5,8,7],[8,40,28],[20,120,70],[125,255,176],[235,255,240]],
+  print:[[242,240,234],[205,202,192],[120,118,110],[40,40,38],[10,10,10]]
+};
+function lut(stops){
+  const out = new Uint8ClampedArray(256*3);
+  for(let i=0;i<256;i++){
+    const x = i/255*(stops.length-1), k = Math.min(stops.length-2, Math.floor(x)), f = x-k;
+    for(let c=0;c<3;c++) out[i*3+c] = stops[k][c] + (stops[k+1][c]-stops[k][c])*f;
+  }
+  return out;
+}
+let LUT = lut(ramp.phos);
+
+let W = 0, H = 0, dpr = 1, row = null;
+function size(){
+  dpr = Math.min(2, window.devicePixelRatio || 1);
+  const r = cv.getBoundingClientRect();
+  W = Math.max(1, Math.round(r.width*dpr)); H = Math.max(1, Math.round(r.height*dpr));
+  cv.width = W; cv.height = H;
+  ctx.fillStyle = printLook ? '#f2f0ea' : '#050807'; ctx.fillRect(0,0,W,H);
+  row = ctx.createImageData(Math.max(1, W - PULSE_W*dpr), 1);
+  const n = innerWidth < 600 ? 4 : 8;
+  $('scale').innerHTML = Array.from({length:n+1},(_,i)=>`<span>${(MAXF*i/n/1000).toFixed(1)}</span>`).join('').replace(/<\/span>$/, ' kHz</span>');
+}
+const ro = new ResizeObserver(size); ro.observe($('stage'));
+
+// ---- audio
+function ensureCtx(){
+  if(ac) return;
+  ac = new (window.AudioContext || window.webkitAudioContext)();
+  an = ac.createAnalyser(); an.fftSize = 4096; an.smoothingTimeConstant = 0.2;
+  an.minDecibels = -95; an.maxDecibels = -25;
+  bins = new Uint8Array(an.frequencyBinCount);
+  an.connect(ac.destination);
+}
+function stopAll(){ src.forEach(s => { try{ s.stop(); }catch(e){} }); src = []; running = false; $('play').classList.remove('on'); $('play').textContent = 'Play stand-in'; }
+
+function playStandIn(){
+  ensureCtx(); stopAll(); ac.resume();
+  const now = ac.currentTime + 0.05, sr = ac.sampleRate;
+  // band noise with slow fading
+  const nb = ac.createBuffer(1, sr*2, sr), d = nb.getChannelData(0);
+  for(let i=0;i<d.length;i++) d[i] = Math.random()*2-1;
+  const noise = ac.createBufferSource(); noise.buffer = nb; noise.loop = true;
+  const hp = ac.createBiquadFilter(); hp.type='highpass'; hp.frequency.value = 250;
+  const lp = ac.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value = 2900;
+  const ng = ac.createGain(); ng.gain.value = 0.10;
+  for(let t=0;t<600;t+=3) ng.gain.linearRampToValueAtTime(0.05 + Math.random()*0.09, now+t);
+  noise.connect(hp).connect(lp).connect(ng).connect(an);
+  // a faint steady carrier line
+  const car = ac.createOscillator(); car.frequency.value = 1520; const cg = ac.createGain(); cg.gain.value = 0.012;
+  car.connect(cg).connect(an);
+  // the buzz: a rough low tone, about one second, roughly every 2.4 s
+  const buzz = ac.createOscillator(); buzz.type = 'sawtooth'; buzz.frequency.value = 97;
+  const bl = ac.createBiquadFilter(); bl.type='lowpass'; bl.frequency.value = 2400;
+  const bg = ac.createGain(); bg.gain.value = 0;
+  for(let t=0.6;t<600;t+=2.3+Math.random()*0.2){
+    bg.gain.setValueAtTime(0, now+t); bg.gain.linearRampToValueAtTime(0.22, now+t+0.03);
+    bg.gain.setValueAtTime(0.22, now+t+1.0); bg.gain.linearRampToValueAtTime(0, now+t+1.05);
+  }
+  buzz.connect(bl).connect(bg).connect(an);
+  [noise, car, buzz].forEach(s => { s.start(now); src.push(s); });
+  setInfo('UVB-76 · 4625 kHz · USB', 'stand-in, not a recording');
+  begin('Stop');
+}
+
+async function playFile(file){
+  ensureCtx(); stopAll(); await ac.resume();
+  $('hint').textContent = 'Decoding ' + file.name + ' …'; $('hint').hidden = false;
+  try{
+    const buf = await ac.decodeAudioData(await file.arrayBuffer());
+    const s = ac.createBufferSource(); s.buffer = buf; s.connect(an); s.start(); src.push(s);
+    s.onended = () => { if(src[0] === s) stopAll(); };
+    const m = file.name.match(/^(\d{8})T(\d{2})(\d{2})Z_([^_]+)_([\d.]+)kHz_?(.*)\.\w+$/);
+    if(m) setInfo(`${m[4].toUpperCase()} · ${m[5]} kHz`, `${m[1].slice(0,4)}-${m[1].slice(4,6)}-${m[1].slice(6)} ${m[2]}:${m[3]} UTC · via ${m[6] || 'receiver'}`);
+    else setInfo(file.name, `${(buf.duration/60).toFixed(1)} min`);
+    begin('Stop');
+  }catch(e){ $('hint').textContent = 'This browser could not decode that file. Try an MP3 or WAV.'; }
+}
+function setInfo(a,b){ $('station').firstChild.textContent = a; $('meta').firstChild.textContent = b; }
+function begin(label){
+  running = true; t0 = ac.currentTime; buzzCount = 0; $('log').innerHTML = '';
+  $('play').classList.add('on'); $('play').textContent = label; $('hint').hidden = true;
+}
+
+// ---- drawing
+function frame(){
+  requestAnimationFrame(frame);
+  if(!running || !an) return;
+  an.getByteFrequencyData(bins);
+  const binHz = ac.sampleRate / an.fftSize, maxBin = Math.min(bins.length-1, Math.floor(MAXF/binHz));
+  const fw = row.width, px = row.data;
+  for(let x=0;x<fw;x++){
+    const b = x/fw*maxBin, i = b|0, f = b-i;
+    let v = bins[i]*(1-f) + bins[Math.min(maxBin,i+1)]*f;
+    v = Math.min(255, 255*Math.pow(v/255, 1.6)*(1+flash*0.5));
+    px[x*4] = LUT[(v|0)*3]; px[x*4+1] = LUT[(v|0)*3+1]; px[x*4+2] = LUT[(v|0)*3+2]; px[x*4+3] = 255;
+  }
+  // onset of a buzz: energy in the low band jumps above its running average
+  let e = 0; const lo = Math.floor(60/binHz), hi = Math.floor(1500/binHz);
+  for(let i=lo;i<hi;i++) e += bins[i];
+  e /= (hi-lo); avgE = avgE*0.98 + e*0.02;
+  if(!gate && e > avgE + 18 && e - lastE > 6){ gate = true; onBuzz(); }
+  if(gate && e < avgE + 6) gate = false;
+  lastE = e;
+
+  // shudder the whole frame on a buzz without baking it into the image
+  cv.style.transform = shake > 0.3 ? `translate(${((Math.random()*2-1)*shake).toFixed(1)}px,0)` : '';
+  shake *= 0.85; flash *= 0.85;
+  const now = performance.now(); acc += Math.min(0.1, (now - (lastT || now))/1000) * SPEED * dpr; lastT = now;
+  const step = Math.floor(acc); if(step < 1) return; acc -= step;
+  ctx.drawImage(cv, 0, 0, W, H-step, 0, step, W, H-step);   // scroll everything down
+  for(let k=0;k<step;k++) ctx.putImageData(row, 0, k);
+  // pulse column
+  const ink = printLook ? '#111' : '#7dffb0', bgc = printLook ? '#f2f0ea' : '#050807';
+  ctx.fillStyle = bgc; ctx.fillRect(fw, 0, W-fw, step);
+  if(gate){ ctx.fillStyle = ink; ctx.fillRect(fw + 14*dpr, 0, W-fw-28*dpr, step); }
+  ctx.fillStyle = printLook ? '#cfccc2' : '#1d2a24'; ctx.fillRect(fw, 0, dpr, H);
+}
+function onBuzz(){
+  buzzCount++; shake = 6; flash = 1;
+  const t = ac.currentTime - t0, mm = String(Math.floor(t/60)).padStart(2,'0'), ss = String(Math.floor(t%60)).padStart(2,'0');
+  const lines = $('log');
+  lines.insertAdjacentHTML('afterbegin', `<div><span>buzz ${buzzCount} · ${mm}:${ss}</span></div>`);
+  while(lines.children.length > 4) lines.lastChild.remove();
+}
+requestAnimationFrame(frame);
+
+// ---- controls
+$('play').addEventListener('click', () => running ? stopAll() : playStandIn());
+$('file').addEventListener('change', e => { const f = e.target.files[0]; if(f) playFile(f); e.target.value = ''; });
+$('stage').addEventListener('dragover', e => e.preventDefault());
+$('stage').addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if(f) playFile(f); });
+$('look').addEventListener('click', () => {
+  printLook = !printLook;
+  document.documentElement.classList.toggle('print', printLook);
+  $('look').textContent = printLook ? 'Receiver look' : 'Print look';
+  LUT = lut(printLook ? ramp.print : ramp.phos); size();
+});
+}
+</script>
