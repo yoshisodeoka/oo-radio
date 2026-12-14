@@ -1,0 +1,239 @@
+<title>Field and flock</title>
+<meta name="claude:search" content="A prototype visualizer for a shortwave radio mix: an empty field at dusk with a flock of birds that flinch and turn to face one direction each time the UVB-76 Buzzer sounds, as if the birds were receiving the signal. A faint receiver waterfall hangs in the sky and an observation log records each buzz and the flock's heading. Press play for a synthetic stand-in or load a real recording.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE occasion, quiet and uneasy
+   IDEA birds sense magnetic fields; here the flock is the receiver and the signal is never shown
+   PICTURE an empty field at dusk, flat horizon, one wire, a flock that flinches on every buzz
+   COLOUR one fixed dusk world: sky #2b3442 to horizon #c9c2b0, field #1b1d1a, birds #101210, log ink #f1ede2
+   TYPE IBM Plex Mono for the observation log, IBM Plex Sans for controls
+   LAYOUT the scene fills the screen; title in the quiet top-left corner, controls top-right, log bottom-left in the field */
+:root{color-scheme:dark;--ink:#f1ede2;--dim:#a8a493}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:#1b1d1a;color:var(--ink);font:15px/1.45 "IBM Plex Sans",system-ui,sans-serif;overflow:hidden}
+#scene{position:fixed;inset:0;width:100%;height:100%;display:block}
+.top{position:fixed;left:0;right:0;top:0;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;padding-top:max(14px,env(safe-area-inset-top,0px));padding-left:max(4vw,16px,env(safe-area-inset-left,0px));padding-right:max(4vw,16px,env(safe-area-inset-right,0px))}
+h1{margin:0 auto 0 0;font-size:clamp(20px,2.4vw,28px);line-height:1.05;letter-spacing:-.02em;font-weight:600;color:#e9e4d6}
+.ctl{display:flex;flex-wrap:wrap;gap:8px}
+button,label.file{font:500 14px "IBM Plex Sans",sans-serif;color:var(--ink);background:rgba(20,24,30,.35);border:1px solid rgba(241,237,226,.45);border-radius:3px;padding:9px 14px;min-height:40px;cursor:pointer;display:inline-flex;align-items:center}
+button:hover,label.file:hover{border-color:var(--ink)}
+button:focus-visible,label.file:focus-within{outline:2px solid var(--ink);outline-offset:2px}
+button.on{background:var(--ink);color:#1b1d1a}
+label.file input{position:absolute;width:1px;height:1px;opacity:0}
+.log{position:fixed;left:max(4vw,16px,env(safe-area-inset-left,0px));bottom:max(20px,env(safe-area-inset-bottom,0px));font:400 13px/1.7 "IBM Plex Mono",monospace;color:var(--dim);pointer-events:none;max-width:calc(100% - 32px)}
+.log b{display:block;font:500 clamp(15px,1.8vw,19px)/1.3 "IBM Plex Mono",monospace;color:var(--ink);margin-bottom:4px}
+.log .new{color:var(--ink)}
+.hint{position:fixed;left:50%;top:38%;transform:translate(-50%,-50%);text-align:center;color:#3a4250;font-size:15px;width:min(440px,86vw);pointer-events:none}
+.hint[hidden]{display:none}
+</style>
+
+<canvas id="scene"></canvas>
+<div class="top">
+  <h1>Field and flock</h1>
+  <div class="ctl">
+    <button id="play" type="button">Play stand-in</button>
+    <label class="file">Load a take<input id="file" type="file" accept="audio/*,.flac"></label>
+  </div>
+</div>
+<div class="hint" id="hint">Press play for a synthetic Buzzer, or load one of your takes.</div>
+<div class="log"><b id="station">UVB-76 · 4625 kHz</b><div id="meta">stand-in, not a recording</div><div id="lines"></div></div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const cv = $('scene'), ctx = cv.getContext('2d');
+let W = 0, H = 0, dpr = 1, horizon = 0;
+let ac = null, an = null, bins = null, src = [], running = false, t0 = 0;
+let buzzCount = 0, gate = false, avgE = 0, lastE = 0, alarm = 0, heading = -0.4;
+
+// seeded random so the field is the same every load
+let seed = 7; const rnd = () => (seed = seed*16807 % 2147483647) / 2147483647;
+
+// ---- the field: drawn once per resize into a background canvas
+const bg = document.createElement('canvas'), bgx = bg.getContext('2d');
+const fall = document.createElement('canvas'), fx = fall.getContext('2d');   // faint waterfall in the sky
+function size(){
+  dpr = Math.min(2, devicePixelRatio || 1);
+  W = cv.width = bg.width = Math.round(innerWidth*dpr);
+  H = cv.height = bg.height = Math.round(innerHeight*dpr);
+  horizon = Math.round(H*0.68);
+  fall.width = 256; fall.height = 160;
+  seed = 7;
+  const sky = bgx.createLinearGradient(0,0,0,horizon);
+  sky.addColorStop(0,'#232b38'); sky.addColorStop(0.55,'#5d6470'); sky.addColorStop(0.9,'#b9b2a1'); sky.addColorStop(1,'#cfc7b3');
+  bgx.fillStyle = sky; bgx.fillRect(0,0,W,horizon);
+  const ground = bgx.createLinearGradient(0,horizon,0,H);
+  ground.addColorStop(0,'#3b3d36'); ground.addColorStop(0.15,'#262923'); ground.addColorStop(1,'#141612');
+  bgx.fillStyle = ground; bgx.fillRect(0,horizon,W,H-horizon);
+  // grass strokes thicken toward the viewer
+  for(let i=0;i<5000;i++){
+    const y = horizon + Math.pow(rnd(),1.8)*(H-horizon), d = (y-horizon)/(H-horizon);
+    const x = rnd()*W, h = (2 + d*26)*dpr*(0.5+rnd());
+    bgx.strokeStyle = `rgba(${150+rnd()*40|0},${150+rnd()*30|0},${120},${0.05+d*0.12})`;
+    bgx.lineWidth = Math.max(1, d*2*dpr);
+    bgx.beginPath(); bgx.moveTo(x,y); bgx.lineTo(x+(rnd()-.5)*h*0.4, y-h); bgx.stroke();
+  }
+  // one wire on low posts, crossing toward the horizon
+  bgx.strokeStyle = 'rgba(16,18,16,.8)'; bgx.lineWidth = 1.2*dpr;
+  const posts = [[0.08,0.93],[0.3,0.8],[0.5,0.74],[0.66,0.71],[0.8,0.695],[0.92,0.688]];
+  bgx.beginPath();
+  posts.forEach(([px,py],i)=>{ const x=px*W, y=py*H, ph=(py*H-horizon)*0.45+6*dpr;
+    bgx.fillStyle='#121411'; bgx.fillRect(x-1.5*dpr*(py*1.4), y-ph, 3*dpr*(py*1.4), ph);
+    if(i===0) bgx.moveTo(x,y-ph); else { const [qx,qy]=posts[i-1]; const px0=qx*W, py0=qy*H-((qy*H-horizon)*0.45+6*dpr); bgx.quadraticCurveTo((px0+x)/2, (py0+y-ph)/2+8*dpr, x, y-ph); }
+  });
+  bgx.stroke();
+  wire = posts.map(([px,py])=>[px*W, py*H-((py*H-horizon)*0.45+6*dpr)]);
+}
+let wire = [];
+
+// ---- the flock: simple boids with depth (z 0.35 far .. 1 near)
+const N = innerWidth < 600 ? 160 : 320, birds = [];
+function initBirds(){
+  birds.length = 0;
+  for(let i=0;i<N;i++){
+    const z = 0.35 + Math.pow(rnd(),2)*0.65;
+    birds.push({x:W*(0.35+rnd()*0.3), y:H*(0.25+rnd()*0.2), vx:(rnd()-.5)*2, vy:(rnd()-.5)*1, z, ph:rnd()*6.28, fl:0.8+rnd()*0.5});
+  }
+}
+function step(dt){
+  const lost = gate ? 0 : 1;                       // between buzzes the flock loses its bearing
+  let cx=0, cy=0; birds.forEach(b=>{cx+=b.x;cy+=b.y}); cx/=N; cy/=N;
+  const hx = Math.cos(heading), hy = Math.sin(heading)*0.35;
+  for(let i=0;i<N;i++){
+    const b = birds[i]; let ax=0, ay=0, n=0, avx=0, avy=0, sx=0, sy=0;
+    for(let j=0;j<N;j+=3){                         // sample neighbours for speed
+      const o = birds[j]; if(o===b) continue;
+      const dx=o.x-b.x, dy=o.y-b.y, d2=dx*dx+dy*dy;
+      if(d2 < (60*dpr)**2){ n++; avx+=o.vx; avy+=o.vy; if(d2 < (22*dpr*b.z)**2){ sx-=dx; sy-=dy; } }
+    }
+    if(n){ ax += (avx/n-b.vx)*0.05; ay += (avy/n-b.vy)*0.05; }
+    ax += sx*0.012; ay += sy*0.012;
+    ax += (cx-b.x)*0.00025; ay += (cy-b.y)*0.00025;                 // cohesion
+    ax += (W*0.5-cx)*0.0006; ay += (H*0.33-cy)*0.0008;               // the field holds them: the flock never leaves
+    ax += (rnd()-.5)*0.25*lost; ay += (rnd()-.5)*0.18*lost;          // drift and confusion
+    if(gate){ ax += (hx*3.2-b.vx)*0.06; ay += (hy*3.2-b.vy)*0.06; }  // all face one bearing while the buzz lasts
+    // stay in the sky, inside the frame
+    const top = H*0.1, bot = horizon - 30*dpr;
+    if(b.y < top) ay += (top-b.y)*0.01; if(b.y > bot) ay -= (b.y-bot)*0.02;
+    if(b.x < W*0.08) ax += (W*0.08-b.x)*0.006; if(b.x > W*0.92) ax -= (b.x-W*0.92)*0.006;
+    b.vx += ax*dt; b.vy += ay*dt;
+    const sp = Math.hypot(b.vx,b.vy), max = (gate ? 3.4 : 2.2)*dpr*(0.6+b.z*0.4);
+    if(sp > max){ b.vx*=max/sp; b.vy*=max/sp; }
+    b.x += b.vx*dt; b.y += b.vy*dt;
+    b.ph += (0.35 + alarm*0.9)*b.fl*dt;
+  }
+}
+function flinch(){
+  // every bird jolts at the same instant, up and away, wings snapping
+  birds.forEach(b=>{ b.vx += (rnd()-.5)*3*dpr; b.vy -= (1.5+rnd()*2.5)*dpr; b.ph = 0; });
+  heading += (rnd()-.5)*0.9 + Math.PI*(rnd()<0.35);   // sometimes the bearing flips
+  alarm = 1;
+}
+function drawBirds(){
+  birds.sort((a,b)=>a.z-b.z);
+  for(const b of birds){
+    const s = (3.2 + b.z*5)*dpr, flap = Math.sin(b.ph)*0.9, a = Math.atan2(b.vy, b.vx);
+    const c = Math.round(16 + (1-b.z)*70);                 // far birds fade toward the sky
+    ctx.strokeStyle = `rgb(${c},${c+2},${c+6})`; ctx.lineWidth = Math.max(1, s*0.28);
+    const dirx = Math.cos(a) > 0 ? 1 : -1;
+    ctx.beginPath();
+    ctx.moveTo(b.x - s*dirx, b.y - s*flap*0.8);
+    ctx.quadraticCurveTo(b.x - s*0.4*dirx, b.y - s*0.15, b.x, b.y);
+    ctx.quadraticCurveTo(b.x + s*0.4*dirx, b.y - s*0.15, b.x + s*dirx, b.y - s*flap*0.8);
+    ctx.stroke();
+  }
+}
+
+// ---- waterfall rows from the audio, drawn faint into the sky
+function fallRow(){
+  const binHz = ac.sampleRate/an.fftSize, maxBin = Math.floor(4000/binHz);
+  fx.drawImage(fall, 0, 1);
+  const row = fx.createImageData(fall.width, 1);
+  for(let x=0;x<fall.width;x++){
+    const v = bins[Math.floor(x/fall.width*maxBin)]/255, l = Math.pow(v,2.2)*255;
+    row.data[x*4]=225; row.data[x*4+1]=230; row.data[x*4+2]=240; row.data[x*4+3]=l;
+  }
+  fx.putImageData(row, 0, 0);
+}
+
+// ---- audio: same stand-in and detector as the waterfall prototype
+function ensureCtx(){
+  if(ac) return;
+  ac = new (window.AudioContext||window.webkitAudioContext)();
+  an = ac.createAnalyser(); an.fftSize = 2048; an.smoothingTimeConstant = 0.2; an.minDecibels=-95; an.maxDecibels=-25;
+  bins = new Uint8Array(an.frequencyBinCount); an.connect(ac.destination);
+}
+function stopAll(){ src.forEach(s=>{try{s.stop()}catch(e){}}); src=[]; running=false; $('play').classList.remove('on'); $('play').textContent='Play stand-in'; }
+function playStandIn(){
+  ensureCtx(); stopAll(); ac.resume();
+  const now = ac.currentTime+0.05, sr = ac.sampleRate;
+  const nb = ac.createBuffer(1, sr*2, sr), d = nb.getChannelData(0); for(let i=0;i<d.length;i++) d[i]=Math.random()*2-1;
+  const noise = ac.createBufferSource(); noise.buffer = nb; noise.loop = true;
+  const hp = ac.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=250;
+  const lp = ac.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=2900;
+  const ng = ac.createGain(); ng.gain.value=0.1; for(let t=0;t<600;t+=3) ng.gain.linearRampToValueAtTime(0.05+Math.random()*0.09, now+t);
+  noise.connect(hp).connect(lp).connect(ng).connect(an);
+  const car = ac.createOscillator(); car.frequency.value=1520; const cg = ac.createGain(); cg.gain.value=0.012; car.connect(cg).connect(an);
+  const buzz = ac.createOscillator(); buzz.type='sawtooth'; buzz.frequency.value=97;
+  const bl = ac.createBiquadFilter(); bl.type='lowpass'; bl.frequency.value=2400;
+  const bgn = ac.createGain(); bgn.gain.value=0;
+  for(let t=0.8;t<600;t+=2.3+Math.random()*0.2){ bgn.gain.setValueAtTime(0,now+t); bgn.gain.linearRampToValueAtTime(0.22,now+t+0.03); bgn.gain.setValueAtTime(0.22,now+t+1); bgn.gain.linearRampToValueAtTime(0,now+t+1.05); }
+  buzz.connect(bl).connect(bgn).connect(an);
+  [noise,car,buzz].forEach(s=>{s.start(now); src.push(s)});
+  setInfo('UVB-76 · 4625 kHz','stand-in, not a recording'); begin();
+}
+async function playFile(file){
+  ensureCtx(); stopAll(); await ac.resume();
+  $('hint').hidden = false; $('hint').textContent = 'Decoding ' + file.name + ' …';
+  try{
+    const buf = await ac.decodeAudioData(await file.arrayBuffer());
+    const s = ac.createBufferSource(); s.buffer = buf; s.connect(an); s.start(); src.push(s);
+    s.onended = () => { if(src[0]===s) stopAll(); };
+    const m = file.name.match(/^(\d{8})T(\d{2})(\d{2})Z_([^_]+)_([\d.]+)kHz_?(.*)\.\w+$/);
+    if(m) setInfo(`${m[4].toUpperCase()} · ${m[5]} kHz`, `${m[1].slice(0,4)}-${m[1].slice(4,6)}-${m[1].slice(6)} ${m[2]}:${m[3]} UTC · via ${m[6]||'receiver'}`);
+    else setInfo(file.name, `${(buf.duration/60).toFixed(1)} min`);
+    begin();
+  }catch(e){ $('hint').textContent = 'This browser could not decode that file. Try an MP3 or WAV.'; }
+}
+function setInfo(a,b){ $('station').textContent=a; $('meta').textContent=b; }
+function begin(){ running=true; t0=ac.currentTime; buzzCount=0; $('lines').innerHTML=''; $('play').classList.add('on'); $('play').textContent='Stop'; $('hint').hidden=true; }
+function onBuzz(){
+  buzzCount++; flinch();
+  const t = ac.currentTime-t0, mm=String(Math.floor(t/60)).padStart(2,'0'), ss=String(Math.floor(t%60)).padStart(2,'0');
+  const deg = String(Math.round(((heading*180/Math.PI)%360+450)%360)).padStart(3,'0');
+  const el = $('lines'); [...el.children].forEach(c=>c.className='');
+  el.insertAdjacentHTML('afterbegin', `<div class="new">${mm}:${ss} · buzz ${buzzCount} · flock heading ${deg}°</div>`);
+  while(el.children.length>4) el.lastChild.remove();
+}
+
+// ---- loop
+let last = performance.now();
+function frame(now){
+  requestAnimationFrame(frame);
+  const dt = Math.min(3, (now-last)/16.7); last = now;
+  if(running && an){
+    an.getByteFrequencyData(bins);
+    const binHz = ac.sampleRate/an.fftSize, lo=Math.floor(60/binHz), hi=Math.floor(1500/binHz);
+    let e=0; for(let i=lo;i<hi;i++) e+=bins[i]; e/=(hi-lo); avgE = avgE*0.98+e*0.02;
+    if(!gate && e>avgE+18 && e-lastE>6){ gate=true; onBuzz(); }
+    if(gate && e<avgE+6) gate=false;
+    lastE = e; fallRow();
+  } else gate = false;
+  step(dt); alarm *= 0.96;
+  ctx.drawImage(bg, 0, 0);
+  ctx.globalAlpha = 0.16; ctx.drawImage(fall, 0, 0, fall.width, fall.height, 0, 0, W, horizon*0.95); ctx.globalAlpha = 1;
+  drawBirds();
+}
+size(); initBirds();
+addEventListener('resize', () => { size(); });
+requestAnimationFrame(frame);
+
+$('play').addEventListener('click', () => running ? stopAll() : playStandIn());
+$('file').addEventListener('change', e => { const f=e.target.files[0]; if(f) playFile(f); e.target.value=''; });
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => { e.preventDefault(); const f=e.dataTransfer.files[0]; if(f) playFile(f); });
+}
+</script>
