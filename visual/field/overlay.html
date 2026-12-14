@@ -1,0 +1,81 @@
+<div id="field-ui">
+  <div class="ctl">
+    <button id="field-play" type="button">Play stand-in</button>
+    <label>Load a take<input id="field-file" type="file" accept="audio/*,.flac"></label>
+  </div>
+  <div class="log"><b id="field-station">UVB-76 · 4625 kHz</b><div id="field-meta">press play</div><div id="field-lines"></div></div>
+</div>
+<script>
+// OO RADIO FIELD overlay: plays the Buzzer (a synthetic stand-in or a real take),
+// finds each buzz onset, and tells the flock.
+{
+const $ = id => document.getElementById(id);
+let ac = null, an = null, bins = null, src = [], running = false, t0 = 0;
+let n = 0, gate = false, avgE = 0, lastE = 0;
+function ensure() {
+  if (ac) return;
+  ac = new (window.AudioContext || window.webkitAudioContext)();
+  an = ac.createAnalyser(); an.fftSize = 2048; an.smoothingTimeConstant = 0.2; an.minDecibels = -95; an.maxDecibels = -25;
+  bins = new Uint8Array(an.frequencyBinCount); an.connect(ac.destination);
+}
+function stop() { src.forEach(s => { try { s.stop(); } catch (e) {} }); src = []; running = false; setGate(false); $('field-play').textContent = 'Play stand-in'; }
+function standIn() {
+  ensure(); stop(); ac.resume();
+  const now = ac.currentTime + 0.05, sr = ac.sampleRate;
+  const nb = ac.createBuffer(1, sr * 2, sr), d = nb.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const noise = ac.createBufferSource(); noise.buffer = nb; noise.loop = true;
+  const hp = ac.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 250;
+  const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2900;
+  const ng = ac.createGain(); ng.gain.value = 0.1; for (let t = 0; t < 3600; t += 3) ng.gain.linearRampToValueAtTime(0.05 + Math.random() * 0.09, now + t);
+  noise.connect(hp).connect(lp).connect(ng).connect(an);
+  const car = ac.createOscillator(); car.frequency.value = 1520; const cg = ac.createGain(); cg.gain.value = 0.012; car.connect(cg).connect(an);
+  const buzz = ac.createOscillator(); buzz.type = 'sawtooth'; buzz.frequency.value = 97;
+  const bl = ac.createBiquadFilter(); bl.type = 'lowpass'; bl.frequency.value = 2400;
+  const bg = ac.createGain(); bg.gain.value = 0;
+  for (let t = 0.8; t < 3600; t += 2.3 + Math.random() * 0.2) { bg.gain.setValueAtTime(0, now + t); bg.gain.linearRampToValueAtTime(0.22, now + t + 0.03); bg.gain.setValueAtTime(0.22, now + t + 1); bg.gain.linearRampToValueAtTime(0, now + t + 1.05); }
+  buzz.connect(bl).connect(bg).connect(an);
+  [noise, car, buzz].forEach(s => { s.start(now); src.push(s); });
+  info('UVB-76 · 4625 kHz', 'stand-in, not a recording'); begin();
+}
+async function take(file) {
+  ensure(); stop(); await ac.resume();
+  $('field-meta').textContent = 'decoding ' + file.name;
+  try {
+    const buf = await ac.decodeAudioData(await file.arrayBuffer());
+    const s = ac.createBufferSource(); s.buffer = buf; s.connect(an); s.start(); src.push(s);
+    s.onended = () => { if (src[0] === s) stop(); };
+    const m = file.name.match(/^(\d{8})T(\d{2})(\d{2})Z_([^_]+)_([\d.]+)kHz_?(.*)\.\w+$/);
+    if (m) info(`${m[4].toUpperCase()} · ${m[5]} kHz`, `${m[1].slice(0, 4)}-${m[1].slice(4, 6)}-${m[1].slice(6)} ${m[2]}:${m[3]} UTC · via ${m[6] || 'receiver'}`);
+    else info(file.name, (buf.duration / 60).toFixed(1) + ' min');
+    begin();
+  } catch (e) { $('field-meta').textContent = 'could not decode that file; try MP3 or WAV'; }
+}
+function info(a, b) { $('field-station').textContent = a; $('field-meta').textContent = b; }
+function begin() { running = true; t0 = ac.currentTime; n = 0; $('field-lines').innerHTML = ''; $('field-play').textContent = 'Stop'; }
+function setGate(on) {
+  if (gate === on) return;
+  gate = on;
+  const deg = window.__fieldBuzz ? window.__fieldBuzz(on) : undefined;
+  if (!on || deg === undefined) return;
+  n++;
+  const t = ac.currentTime - t0, mm = String(Math.floor(t / 60)).padStart(2, '0'), ss = String(Math.floor(t % 60)).padStart(2, '0');
+  const el = $('field-lines'); [...el.children].forEach(c => c.className = '');
+  el.insertAdjacentHTML('afterbegin', `<div class="new">${mm}:${ss} · buzz ${n} · flock heading ${String(deg).padStart(3, '0')}°</div>`);
+  while (el.children.length > 4) el.lastChild.remove();
+}
+function tick() {
+  if (!running) return;
+  an.getByteFrequencyData(bins);
+  const hz = ac.sampleRate / an.fftSize, lo = Math.floor(60 / hz), hi = Math.floor(1500 / hz);
+  let e = 0; for (let i = lo; i < hi; i++) e += bins[i]; e /= (hi - lo); avgE = avgE * 0.98 + e * 0.02;
+  if (!gate && e > avgE + 18 && e - lastE > 6) setGate(true);
+  else if (gate && e < avgE + 6) setGate(false);
+  lastE = e;
+}
+setInterval(tick, 20);   // on a timer, so a slow frame never hides an onset
+$('field-play').addEventListener('click', () => running ? stop() : standIn());
+$('field-file').addEventListener('change', e => { const f = e.target.files[0]; if (f) take(f); e.target.value = ''; });
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) take(f); });
+}
+</script>

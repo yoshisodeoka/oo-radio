@@ -2,3 +2,6 @@ recordings/
 kiwiclient/
 .kiwi-list-cache.json
 .priyom-cache.json
+
+# built from the private antenna_137 repo by visual/field/patch.py; never publish it here
+visual/field/index.html
