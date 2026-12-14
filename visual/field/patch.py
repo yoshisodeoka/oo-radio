@@ -14,7 +14,9 @@ What changes, and nothing else:
   - the flock's random waves are replaced by the radio: engine.js (inserted
     whole) is what the flock does in each section of the mix
   - the piece's own sound, HUD, mode cycle and minted birds are off
-  - nothing is drawn over the scene; overlay.html only handles the sound:
+  - diagram.js (inserted after engine.js) draws the magnetoreception
+    infographic over the scene; I toggles it, ?clean starts without it
+  - overlay.html handles the sound:
     click (without dragging) to play or stop the stand-in, drop a file or
     press L to load a take
 """
@@ -80,7 +82,7 @@ sub("    M.nextPulse = M.t + 4 + Math.random() * 7;\n  }\n}",
   }
   if (FIELD) _fieldFrame(M, dt);
 }
-""" + (here / 'engine.js').read_text(encoding='utf-8'))
+""" + (here / 'engine.js').read_text(encoding='utf-8') + (here / 'diagram.js').read_text(encoding='utf-8'))
 sub("      if (k > 0) desired.add(_flightTmp.set(-M.avgDir.z, 0.35, M.avgDir.x).multiplyScalar(k * 1.4 * M.pulseSign));\n    }\n",
     "      if (k > 0) desired.add(_flightTmp.set(-M.avgDir.z, 0.35, M.avgDir.x).multiplyScalar(k * 1.4 * M.pulseSign));\n    }\n    if (FIELD) _fieldSteer(bird, pos, desired, t);\n")
 sub("  bd.flapPhase = (bd.flapPhase || 0) + dt * bd.flapSpd * (flying ? (bd.flapMul || 1) : 1);\n",

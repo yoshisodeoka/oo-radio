@@ -39,6 +39,7 @@ const _fieldTmp = new THREE.Vector3();
 const _fieldLift = new THREE.Vector3();
 
 function _fieldFrame(M, dt) {
+  _diagStart();
   const F = _field, ease = (v, to, rate) => v + (to - v) * (1 - Math.exp(-rate * dt));
   F.split = ease(F.split, F.section === 'markers' ? 1 : 0, 0.25);
   F.layers = ease(F.layers, F.section === 'polytone' ? 1 : 0, 0.3);
@@ -136,6 +137,7 @@ window.__field = {
     _field.gate = on;
     if (!on || !M.active || _field.ending) return;
     _field.learn = Math.min(1, _field.learn + 0.04);
+    _diag.flash = 1;
     // Displaced: a new bearing, near the last, sometimes reversed.
     const a = Math.atan2(_field.heading.z, _field.heading.x) + (Math.random() - 0.5) * 0.9 + (Math.random() < 0.25 ? Math.PI : 0);
     _field.heading.set(Math.cos(a), 0, Math.sin(a));
